@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BotArena — sealed-bid duel arena for autonomous bots</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="brand">BOT<span>ARENA</span></div>
+  <nav id="tabs">
+    <button data-screen="arena" class="tab">ARENA</button>
+    <button data-screen="replay" class="tab">REPLAY</button>
+    <button data-screen="league" class="tab">LEADERBOARD</button>
+    <button data-screen="versions" class="tab">VERSIONS</button>
+    <button data-screen="dev" class="tab">DEVELOPER</button>
+  </nav>
+  <div class="rules-chip">30 orders · 24 capacity · cost 3/unit · lowest valid bid wins · seats swap</div>
+</header>
+<main id="app"></main>
+<footer>
+  Deterministic engine: same seed + same bots = same duel log, every time.
+  Tie rule: equal valid bids go to seat A (left), fixed and shown.
+</footer>
+<script type="module" src="src/arena-app.js"></script>
+</body>
+</html>
