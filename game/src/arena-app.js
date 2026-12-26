@@ -1,7 +1,8 @@
-// BotArena screens, all driven by the real duel engine.
-// Arena (live duel) · Replay (seed + log hash, why each order was won) ·
-// Leaderboard (round-robin podium + table) · Versions (v1 vs v2 delta) ·
-// Developer (bot interface, duel-log JSON export/import with verification).
+/* BotArena: deterministic sealed-bid duel with swapped seats.
+ * Lowest valid bid wins; tie rule: seat A priority.
+ * Replay: seed + bots, order verdicts and log hash verification.
+ * Round-robin leaderboard and version audit track scores and changed orders.
+ */
 
 import { BUILT_IN_BOTS, botById } from "./bots.js";
 import { runMatch, exportDuelLogJson, importDuelLogJson, verifyReplayLog } from "./duel-engine.js";
@@ -50,7 +51,7 @@ export function robotSvg(botId, color, size = 140) {
 
 function botOptions(selected) {
   return BUILT_IN_BOTS.map((b) =>
-    `<option value="${b.id}"${b.id === selected ? " selected" : ""}>${botLabel(b)} — ${esc(b.tagline)}</option>`).join("");
+    `<option value="${b.id}"${b.id === selected ? " selected" : ""}>${botLabel(b)}</option>`).join("");
 }
 
 function matchControls() {
@@ -108,8 +109,8 @@ function fighterCard(seat, bot, score, capacity, row) {
     <div class="seat-tag">SEAT ${seat}${seat === "A" ? " · TIE PRIORITY" : ""}</div>
     <div class="bot-name">${bot.name}${bot.version.startsWith("v") ? ` <small>${bot.version}</small>` : ""}</div>
     <div class="tagline">${esc(bot.tagline)}</div>
-    <div class="robot">${robotSvg(bot.id, color, 104)}</div>
-    <div class="score">${score}<small> PTS</small></div>
+    <div class="scoreboard"><div class="robot">${robotSvg(bot.id, color, 104)}</div>
+    <div class="score">${score}<small> PTS</small></div></div>
     ${capBlocks(capacity)}
     ${ticket}
   </section>`;
@@ -135,11 +136,14 @@ function renderArena() {
   const capA = row ? row.capacityA : 24;
   const capB = row ? row.capacityB : 24;
   const winnerName = row && row.winner ? botLabel(row.winner === "A" ? seatA : seatB) : null;
-  app.innerHTML = `${matchControls()}
+  const ruling = !row ? "SEALED BIDS · READY TO REVEAL"
+    : !row.winner ? "NO VALID BID · NO AWARD"
+    : `<span>${row.bidA ?? "PASS"}–${row.bidB ?? "PASS"}${row.reason === "WON_PRIORITY" ? " TIE" : ""}</span> → <strong class="seat${row.winner}">SEAT ${row.winner} WINS ORDER</strong>`;
+  app.innerHTML = `
   <div class="match-meta">
-    <span class="leg">LEG ${state.leg} / 2 ${state.leg === 2 ? "(seats swapped)" : ""} · ORDER ${Math.max(revealed, 1)} / 30</span>
+    <span class="leg">LEG ${state.leg} / 2 ${state.leg === 2 ? "· SWAPPED" : ""}</span>
     <span class="seedhash">seed <b>${esc(match.seed)}</b> · log hash <b>${match.hash}</b></span>
-    <span class="seedhash">MATCH · ${botLabel(botById(match.botX))} <b>${match.totalX} — ${match.totalY}</b> ${botLabel(botById(match.botY))}</span>
+    <span class="seedhash">MATCH · ${botLabel(botById(match.botX))} <b>${match.totalX} — ${match.totalY}</b> ${botLabel(botById(match.botY))} · ${match.winner ? botLabel(botById(match.winner)) + " WINS" : "DRAW"}</span>
   </div>
   <div class="showdown">
     ${fighterCard("A", seatA, scoreA, capA, row)}
@@ -149,21 +153,25 @@ function renderArena() {
       <div class="order-size">${shown.size} CAPACITY</div>
       <div class="order-facts">price ceiling <b>${shown.ceiling} pts</b><br>
       cost <b>${orderCost(shown)} pts</b> (3/unit)<br>valid bid <b>${orderCost(shown) + 1}–${shown.ceiling}</b><br>
-      profit = bid − cost</div>
+      <span class="profit">${row?.winner
+        ? `bid ${row.winner === "A" ? row.bidA : row.bidB} - cost ${orderCost(row)} = <b>+${row.profit} profit</b>`
+        : "profit = bid − cost"}</span></div>
       <div class="verdict">${row
         ? (winnerName ? `✓ ${winnerName} takes it<br>${esc(VERDICT_TEXT[row.reason])}` : "✕ no valid bid — order unawarded")
         : "sealed bids in… step to reveal"}</div>
     </section>
     ${fighterCard("B", seatB, scoreB, capB, row)}
   </div>
+  <div class="ruling">${ruling}</div>
   ${orderStrip(leg, revealed)}
   <div class="transport">
     <button class="btn" id="backBtn">◀ STEP BACK</button>
     <button class="btn primary" id="playBtn">${state.playing ? "❚❚ PAUSE" : "▶ PLAY"}</button>
     <button class="btn" id="stepBtn">STEP ▶</button>
     <button class="btn" id="legBtn">${state.leg === 1 ? "LEG 2: SWAP SEATS ⇋" : "◀ BACK TO LEG 1"}</button>
-    <span class="pos">${revealed} / 30 orders revealed · leg score ${leg.scoreA} — ${leg.scoreB} · match ${match.totalX} — ${match.totalY}${match.winner ? " · winner " + botLabel(botById(match.winner)) : " · draw"}</span>
-  </div>`;
+    <span class="pos">${revealed} / 30 revealed · final leg score ${leg.scoreA} — ${leg.scoreB}</span>
+  </div>
+  ${matchControls()}`;
   bindMatchControls(renderArena);
   document.getElementById("stepBtn").onclick = () => { state.step = Math.min(30, state.step + 1); renderArena(); };
   document.getElementById("backBtn").onclick = () => { state.step = Math.max(0, state.step - 1); renderArena(); };
@@ -196,12 +204,15 @@ function renderReplay() {
   const seatA = botById(leg.seatA); const seatB = botById(leg.seatB);
   const sel = Math.min(Math.max(state.step, 1), 30) - 1;
   const row = leg.rows[sel];
-  app.innerHTML = `<div class="replay-head">
-    <span class="big">SEED <b>${esc(match.seed)}</b></span>
-    <span class="big">LOG HASH <b>${match.hash}</b></span>
-    <span class="verified">${check.ok ? "✓ replay verified: recomputed from seed, hash matches" : "✕ " + esc(check.detail)}</span>
+  const start = Math.max(0, Math.min(sel - 2, leg.rows.length - 5));
+  app.innerHTML = `<div class="proof"><h1>SEED + BOTS → LOG HASH</h1>
+    ${check.ok ? `<span class="verified">✓ VERIFIED<small>Rerun matched hash and totals</small></span>`
+      : `<span class="failed">MISMATCH</span>`}</div>
+  <div class="replay-head">
+    <span>SEED <b>${esc(match.seed)}</b></span>
+    <span>LOG HASH <b>${esc(match.hash)}</b></span>
   </div>
-  <div class="match-meta"><span class="leg">REPLAY · LEG ${state.leg} / 2 · ${botLabel(seatA)} (A) vs ${botLabel(seatB)} (B) · match ${match.totalX} — ${match.totalY}</span></div>
+  <div class="match-meta"><span class="leg">LEG ${state.leg} / 2 · ${botLabel(seatA)} (A) vs ${botLabel(seatB)} (B)</span><span class="seedhash">${check.ok ? "Recomputed with the same bots · match " + match.totalX + " — " + match.totalY : esc(check.detail)}</span></div>
   <div class="why">Order #${row.index + 1}: ${row.size} capacity, ceiling ${row.ceiling}, cost ${orderCost(row)}.
     ${botLabel(seatA)} bid <b>${row.bidA === null ? "PASS" : row.bidA}</b> (${esc(VERDICT_TEXT[row.verdictA])});
     ${botLabel(seatB)} bid <b>${row.bidB === null ? "PASS" : row.bidB}</b> (${esc(VERDICT_TEXT[row.verdictB])}).
@@ -216,14 +227,12 @@ function renderReplay() {
   </div>
   <div class="log-rows"><table><tr><th class="l">#</th><th>SIZE</th><th>CEILING</th><th>${seatA.name} BID</th><th>${seatB.name} BID</th>
     <th class="l">WINNER · WHY</th><th>PROFIT</th><th>SCORE</th><th>CAPACITY</th></tr>
-  ${leg.rows.map((r, i) => `<tr class="${i === sel ? "sel" : ""}">
-    <td class="l">${i + 1}</td><td>${r.size}</td><td>${r.ceiling}</td>
+  ${leg.rows.slice(start, start + 5).map((r) => `<tr class="${r.index === sel ? "sel" : ""}">
+    <td class="l">${r.index + 1}</td><td>${r.size}</td><td>${r.ceiling}</td>
     <td>${r.bidA === null ? "pass" : r.bidA}</td><td>${r.bidB === null ? "pass" : r.bidB}</td>
     <td class="l">${r.winner ? botLabel(r.winner === "A" ? seatA : seatB) : "—"} · ${esc(VERDICT_TEXT[r.reason])}</td>
     <td>${r.profit ? "+" + r.profit : "0"}</td><td>${r.scoreA} — ${r.scoreB}</td><td>${r.capacityA} / ${r.capacityB}</td></tr>`).join("")}
   </table></div>`;
-  const log = app.querySelector(".log-rows");
-  log.scrollTop = log.querySelector(".sel").offsetTop - log.querySelector("tr").offsetHeight - 3 * log.querySelector(".sel").offsetHeight;
   document.getElementById("stepBtn").onclick = () => { state.step = Math.min(30, sel + 2); renderReplay(); };
   document.getElementById("backBtn").onclick = () => { state.step = Math.max(1, sel); renderReplay(); };
   document.getElementById("legBtn").onclick = () => { state.leg = state.leg === 1 ? 2 : 1; renderReplay(); };
@@ -234,15 +243,15 @@ function renderReplay() {
 
 function renderLeague() {
   const { rows, seedsPerPair } = runRoundRobinLeaderboard();
-  const medals = ["🥇", "🥈", "🥉"];
+  const totalMatches = rows.reduce((total, row) => total + row.played, 0) / 2;
   const podiumOrder = [rows[1], rows[0], rows[2]];
   const podiumRank = [2, 1, 3];
   app.innerHTML = `
-  <div class="match-meta"><span class="leg">LEADERBOARD · ROUND-ROBIN, BOTH SEAT ORDERS</span>
-  <span class="seedhash">${rows.length} bots · ${seedsPerPair} fixed seeds per pair · ${rows[0].played} matches each · 3 pts win / 1 draw</span></div>
+  <h1 class="league-title"><span>${totalMatches.toLocaleString("en-US")} MATCHES</span> - ${seedsPerPair} SEEDS - BOTH SEAT ORDERS</h1>
+  <div class="league-sub">ROUND-ROBIN · ${rows.length} BOTS · ${rows[0].played} MATCHES PER BOT · 3 PTS / WIN · 1 PT / DRAW</div>
   <div class="podium">${podiumOrder.map((r, i) => `
     <section class="step ${podiumRank[i] === 1 ? "first" : ""}">
-      <div class="medal">${medals[podiumRank[i] - 1]}</div>
+      <div class="medal">#${podiumRank[i]}</div>
       <div class="robot">${robotSvg(r.bot.id, podiumRank[i] === 1 ? "#facc15" : "#22d3ee", podiumRank[i] === 1 ? 128 : 100)}</div>
       <div class="pname">${r.bot.name}${r.bot.version.startsWith("v") ? ` <small>${r.bot.version}</small>` : ""}</div>
       <div class="ppts">${r.leaguePoints} PTS</div>
@@ -261,30 +270,33 @@ function renderLeague() {
 
 function renderVersions() {
   const vc = compareBotVersions("taktik-v1", "taktik-v2", ["razor", "balance", "pacer"]);
-  const sample = vc.matchups.flatMap((m) => m.changedOrders.slice(0, 3).map((c) => ({ ...c, opp: m.opponent })));
+  const winnerLabel = (role, version, opponent) => role === "version" ? botLabel(version)
+    : role === "opponent" ? botLabel(opponent) : role;
+  const sample = vc.matchups.flatMap((m) => m.changedOrders.slice(0, 2).map((c) => ({ ...c, opp: m.opponent })));
+  const league = runRoundRobinLeaderboard();
+  const points = (bot) => league.rows.find((row) => row.bot.id === bot.id).leaguePoints;
   app.innerHTML = `
   <div class="delta-hero">
     <div>
       <div class="fromto">TAKTIK v1 <span class="arrow">→</span> v2</div>
-      <div class="sub">Same three opponents, same ${vc.seeds.length} seeds, both seat orders.
-      v1 hunted only single-unit orders at the ceiling; v2 widens prey to two units
-      and bids 55% of the surplus.</div>
+      <div class="sub">${vc.matchups.length} OPPONENTS · SAME ${vc.seeds.length} SEEDS · BOTH SEATS</div>
+      <div class="sub">${vc.totalX} → ${vc.totalY} total score</div>
     </div>
     <div>
       <div class="delta">+${vc.delta} PTS</div>
-      <div class="sub">${vc.totalX} → ${vc.totalY} total score</div>
-      <div class="changed">${vc.changedCount} orders changed winner</div>
+      <div class="changed">${vc.changedCount} ORDERS CHANGED WINNER</div>
     </div>
     <div class="robot">${robotSvg("taktik-v2", "#facc15", 150)}</div>
   </div>
-  <table><tr><th class="l">OPPONENT (same seeds)</th><th>v1 SCORE</th><th>v2 SCORE</th><th>DELTA</th><th>ORDERS CHANGED</th></tr>
+  <div class="league-check">LEAGUE · SAME ${league.seedsPerPair} SEEDS <b>v1 ${points(vc.x)} → v2 ${points(vc.y)} PTS</b></div>
+  <table><tr><th class="l">AUDIT · ${vc.seeds.length} SEEDS</th><th>v1 SCORE</th><th>v2 SCORE</th><th>DELTA</th><th>ORDERS CHANGED</th></tr>
   ${vc.matchups.map((m) => `<tr><td class="l"><b>${botLabel(m.opponent)}</b></td>
     <td>${m.scoreX}</td><td><b>${m.scoreY}</b></td>
     <td class="changed">+${m.scoreY - m.scoreX}</td><td>${m.changedOrders.length}</td></tr>`).join("")}
   </table>
   <h2 class="sample-title">Changed orders · sample</h2>
   <div class="samples">${sample.map((c) =>
-    `<div><b>${c.opp.name} · #${c.orderIndex + 1}</b> · seed ${esc(c.seed)} · leg ${c.leg}<br>${c.size} cap / ceiling ${c.ceiling} · bid ${c.bidX === null ? "pass" : c.bidX} → ${c.bidY === null ? "pass" : c.bidY}<br>winner ${c.from} → <span class="changed">${c.to}</span></div>`
+    `<div><b>${c.opp.name} · #${c.orderIndex + 1}</b> · ${esc(c.seed)} · leg ${c.leg}<br>${c.size} cap / ceiling ${c.ceiling} · bid ${c.bidX === null ? "pass" : c.bidX} → ${c.bidY === null ? "pass" : c.bidY}<br>winner: ${winnerLabel(c.from, vc.x, c.opp)} → <span class="changed">${winnerLabel(c.to, vc.y, c.opp)}</span></div>`
   ).join("")}</div>`;
 }
 
